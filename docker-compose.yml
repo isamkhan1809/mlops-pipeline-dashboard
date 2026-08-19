@@ -1,0 +1,78 @@
+version: "3.9"
+
+services:
+  # ── MLflow Tracking Server ────────────────────────────────────────────────
+  mlflow:
+    image: python:3.11-slim
+    container_name: mlflow-server
+    working_dir: /mlflow
+    volumes:
+      - mlflow_data:/mlflow
+    ports:
+      - "5000:5000"
+    command: >
+      bash -c "pip install mlflow -q &&
+               mlflow server
+               --backend-store-uri sqlite:////mlflow/mlflow.db
+               --default-artifact-root /mlflow/artifacts
+               --host 0.0.0.0
+               --port 5000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Training Job ──────────────────────────────────────────────────────────
+  trainer:
+    build: .
+    container_name: mlops-trainer
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    volumes:
+      - mlflow_data:/mlflow
+      - ./data:/app/data
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - MLFLOW_EXPERIMENT_NAME=mlops-pipeline-demo
+    command: python src/train.py
+    profiles: ["train"]
+
+  # ── FastAPI Model Server ──────────────────────────────────────────────────
+  api:
+    build: .
+    container_name: mlops-api
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - mlflow_data:/mlflow
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - MLFLOW_EXPERIMENT_NAME=mlops-pipeline-demo
+      - REGISTERED_MODEL_NAME=best_model
+      - SERVE_PORT=8000
+    command: uvicorn src.serve:app --host 0.0.0.0 --port 8000
+
+  # ── Streamlit Dashboard ───────────────────────────────────────────────────
+  dashboard:
+    build: .
+    container_name: mlops-dashboard
+    depends_on:
+      - mlflow
+      - api
+    ports:
+      - "8501:8501"
+    volumes:
+      - mlflow_data:/mlflow
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - MLFLOW_EXPERIMENT_NAME=mlops-pipeline-demo
+      - API_URL=http://api:8000
+    command: streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+
+volumes:
+  mlflow_data:
